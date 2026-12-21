@@ -236,19 +236,55 @@ class Table:
 
         return list(iter(self))
 
-    def search(self, cond: QueryLike) -> List[Document]:
+    def search(
+        self,
+        cond: QueryLike,
+        limit: Optional[int] = None
+    ) -> List[Document]:
         """
         Search for all documents matching a 'where' cond.
 
         :param cond: the condition to check against
+        :param limit: the maximum number of matching documents to return,
+                      in the order they are stored; ``None`` (the default)
+                      returns all of them
         :returns: list of matching documents
         """
 
+        if limit is not None and limit < 0:
+            raise ValueError('limit must not be negative')
+
         # First, we check the query cache to see if it has results for this
-        # query
+        # query. The cache only ever holds complete results, so a limited
+        # search can be served from it as well.
         cached_results = self._query_cache.get(cond)
         if cached_results is not None:
-            return cached_results[:]
+            if limit is None:
+                return cached_results[:]
+
+            return cached_results[:limit]
+
+        if limit is not None:
+            # Collect matching documents in stored order and stop as soon as
+            # the limit is reached. The result is not written to the query
+            # cache: the cache is keyed by the query alone, so a shortened
+            # list stored there would be returned by a later search without
+            # a limit.
+            limited_docs: List[Document] = []
+
+            if limit == 0:
+                return limited_docs
+
+            for doc_id, doc in self._read_table().items():
+                if cond(doc):
+                    limited_docs.append(self.document_class(
+                        doc, self.document_id_class(doc_id)
+                    ))
+
+                    if len(limited_docs) == limit:
+                        break
+
+            return limited_docs
 
         # Perform the search by applying the query to all documents.
         # Then, only if the document matches the query, convert it
